@@ -10,7 +10,7 @@ const OPTIONS: { value: Language; label: string; hint: string }[] = [
 ];
 
 /** The mediator's reply language. Unset means it matches how the person writes. */
-export function LanguagePicker({ value, onChange }: { value: Language | null; onChange: (language: Language) => Promise<void> }) {
+export function LanguagePicker({ value, onChange }: { value: Language | null; onChange: (language: Language) => void | Promise<void> }) {
   const [saving, setSaving] = useState<Language | null>(null);
 
   async function choose(language: Language) {

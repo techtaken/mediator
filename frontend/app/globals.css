@@ -50,3 +50,9 @@ body {
 ::selection {
   background: #e8c9a8;
 }
+
+/* Slim, faint scrollbars everywhere (chat, message box, lists). */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(0 0 0 / 0.2) transparent;
+}

@@ -2,12 +2,13 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { FormEvent, use, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { FormEvent, use, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Chat } from "@/components/room/Chat";
 import { ConsentCard } from "@/components/room/ConsentCard";
 import { HaltPanel } from "@/components/room/HaltPanel";
 import { JointView } from "@/components/room/JointView";
 import { MicButton, useSpeechSupported } from "@/components/room/MicButton";
+import { saveLastLanguage } from "@/lib/lastLanguage";
 import { ChoosePin, EnterPin } from "@/components/room/PinScreens";
 import { AppShell } from "@/components/AppShell";
 import { RoomMenu, type RoomAction } from "@/components/room/RoomMenu";
@@ -113,6 +114,17 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
   const [joint, setJoint] = useState<JointState | null>(null);
   const [followUp, setFollowUp] = useState<FollowUp | null>(null);
   const [draft, setDraft] = useState("");
+  const [listening, setListening] = useState(false);
+  const draftBox = useRef<HTMLTextAreaElement>(null);
+  // Grow the message box with its text (up to a few lines, then scroll), and
+  // keep the newest words in view while speaking.
+  useEffect(() => {
+    const box = draftBox.current;
+    if (!box) return;
+    box.style.height = "auto";
+    box.style.height = `${Math.min(box.scrollHeight, 160)}px`;
+    box.scrollTop = box.scrollHeight;
+  }, [draft]);
   const canSpeak = useSpeechSupported();
   const [pending, setPending] = useState<string | null>(null);
   // How many identical messages from this person existed when `pending` was sent.
@@ -128,6 +140,8 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
   // The server wants the invited person's PIN (423): show nothing of the room until then.
   const [pinGate, setPinGate] = useState(false);
   const [termsAccepted, setTermsAccepted] = useState(false);
+  // Invited person: the language picked on "How Mediator works", sent with their PIN.
+  const [pickedLanguage, setPickedLanguage] = useState<Language | null>(null);
   const [claiming, setClaiming] = useState(false);
 
   /** The access token ran out or was never there: clear the room off the screen and ask. */
@@ -209,12 +223,43 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
     // refreshes until the access token is here.
     setClaiming(true);
     try {
-      saveRoomAccess(id, await claimRoom(id, pin, name, auth));
+      saveRoomAccess(id, await claimRoom(id, pin, name, pickedLanguage, auth));
       setTermsAccepted(false);
     } catch (err) {
       if (!askedForPin(err)) throw err;
     } finally {
       setClaiming(false);
+    }
+  }
+
+  // "I understand, let's start": one request saves consent and language and
+  // writes the welcome; then just the messages are fetched to show it.
+  async function start(language: Language | null) {
+    setError("");
+    try {
+      setSession(await acceptConsent(id, language, auth));
+      setMessages(await fetchMessages(id, auth));
+    } catch (err) {
+      if (askedForPin(err)) return;
+      setError(err instanceof Error ? err.message : "Something went wrong");
+    }
+  }
+
+  // Changing language later (Options): shown at once, saved in the background.
+  // Messages are fetched again only if the welcome may have been rewritten.
+  async function changeLanguage(language: Language) {
+    if (!session) return;
+    const previous = session;
+    setSession({ ...session, my_language: language });
+    saveLastLanguage(language);
+    setError("");
+    try {
+      setSession(await setLanguage(id, language, auth));
+      if (!hasSpoken) setMessages(await fetchMessages(id, auth));
+    } catch (err) {
+      setSession(previous);
+      if (askedForPin(err)) return;
+      setError(err instanceof Error ? err.message : "Could not change the language");
     }
   }
 
@@ -409,9 +454,11 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
       <ConsentCard
         retentionDays={session.retention_days}
         invitedAs={session.invited_as}
-        language={session.my_language}
-        onLanguage={(language) => run(() => setLanguage(id, language, auth))}
-        onAccept={async () => setTermsAccepted(true)}
+        language={pickedLanguage ?? session.my_language}
+        onAccept={async (language) => {
+          setPickedLanguage(language);
+          setTermsAccepted(true);
+        }}
       />
     );
   } else if (needsConsent) {
@@ -419,8 +466,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
       <ConsentCard
         retentionDays={session.retention_days}
         language={session.my_language}
-        onLanguage={(language) => run(() => setLanguage(id, language, auth))}
-        onAccept={() => run(() => acceptConsent(id, auth))}
+        onAccept={start}
       />
     );
   } else if (session.status !== "intake") {
@@ -473,7 +519,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
                 canResetInvite={isA && session.other_joined && session.status === "intake" && !session.user_b_ready}
                 canUnsave={Boolean(session.saved_to)}
                 language={session.my_language}
-                onLanguage={(language) => run(() => setLanguage(id, language, auth))}
+                onLanguage={changeLanguage}
                 onAction={onMenu}
               />
             ) : null}
@@ -642,25 +688,45 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
               words before you send.
             </p>
           ) : null}
-          <div className="flex gap-2">
+          {listening ? (
+            <p role="status" className="mb-2.5 flex items-center gap-2 rounded-2xl bg-terracotta/10 px-3 py-2 text-[13px] text-terracotta">
+              <span className="relative flex h-2.5 w-2.5">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-terracotta opacity-75" />
+                <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-terracotta" />
+              </span>
+              Listening… speak now. Tap the mic again to stop.
+            </p>
+          ) : null}
+          <div className="flex items-end gap-2">
             <MicButton
               language={session?.my_language}
               current={draft}
               onText={setDraft}
               disabled={Boolean(pending)}
               onError={setError}
+              onListeningChange={setListening}
             />
-            <input
+            <textarea
+              ref={draftBox}
+              rows={1}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  e.currentTarget.form?.requestSubmit();
+                }
+              }}
               placeholder={session?.my_language ? PLACEHOLDER[session.my_language] : "Type in English, Hinglish or Hindi"}
               aria-label="Your message"
               maxLength={4000}
-              className="flex-1 rounded-full border border-ink/10 bg-card px-4 py-3 text-base outline-none focus:border-terracotta"
+              className={`min-w-0 flex-1 resize-none overflow-y-auto rounded-2xl border bg-card py-3 pr-2 pl-4 text-base leading-snug outline-none focus:border-terracotta ${
+                listening ? "border-terracotta" : "border-ink/10"
+              }`}
             />
             <button
               disabled={Boolean(pending) || !draft.trim()}
-              className="rounded-full bg-ink px-4 py-3 text-sm text-card disabled:opacity-40"
+              className="self-end rounded-full bg-ink px-4 py-3 text-sm text-card disabled:opacity-40"
             >
               Send
             </button>

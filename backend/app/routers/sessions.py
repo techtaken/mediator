@@ -63,6 +63,7 @@ from app.schemas import (
     ClaimBody,
     CreateSessionBody,
     DeletedOut,
+    ConsentBody,
     LanguageBody,
     JointSummaryOut,
     MessageOut,
@@ -158,6 +159,28 @@ def welcome_b(topic: str | None, language: str | None = None, inviter: str | Non
     )
     cant_read = f"{inviter} can't read it." if inviter else "The person who invited you can't read it."
     return f"This is your private room. {cant_read}\n\n{about}{AI_DISCLOSURE}"
+
+
+def _welcome_for(session: dict, party_role: str, language: str | None) -> str:
+    if party_role == "user_a":
+        return welcome_a(session.get("topic"), language)
+    return welcome_b(session.get("topic"), language, session.get("name_a"))
+
+
+def _add_welcome(session: dict, party_role: str, language: str | None) -> None:
+    """The mediator's first message, written once when this person starts, in
+    the language they picked. Rooms opened before this change already have one."""
+    existing = (
+        get_supabase()
+        .table("messages")
+        .select("id")
+        .eq("session_id", session["id"])
+        .eq("audience_role", party_role)
+        .limit(1)
+        .execute()
+    )
+    if not existing.data:
+        _insert_message(session["id"], "ai", party_role, _welcome_for(session, party_role, language))
 
 
 def language_field(party_role: str) -> str:
@@ -492,35 +515,12 @@ def create_session(body: CreateSessionBody, user_id: str = Depends(require_logge
         save_state(session["id"], new_shared_state(session["id"], session.get("relationship_context")), state_version(session))
     except (PersistError, StateConflict) as exc:
         raise HTTPException(status_code=500, detail="Could not create session") from exc
-    _insert_message(
-        session["id"],
-        "ai",
-        "user_a",
-        welcome_a(session.get("topic")),
-    )
     return _session_out(session, Actor("user_a", user_id=user_id))
 
 
 @router.get("/sessions/{session_id}", response_model=SessionOut)
 def get_session(ctx: tuple[dict, Actor] = Depends(get_entry_actor)):
     session, actor = ctx
-    if actor.party == "user_b" and session["status"] == "intake" and not session.get(_deleted_field("user_b")):
-        existing = (
-            get_supabase()
-            .table("messages")
-            .select("id")
-            .eq("session_id", session["id"])
-            .eq("audience_role", "user_b")
-            .limit(1)
-            .execute()
-        )
-        if not existing.data:
-            _insert_message(
-                session["id"],
-                "ai",
-                "user_b",
-                welcome_b(session.get("topic"), inviter=session.get("name_a")),
-            )
     return _session_out(session, actor)
 
 
@@ -805,13 +805,24 @@ def my_rooms(user_id: str = Depends(require_logged_in)):
 
 
 @router.post("/sessions/{session_id}/consent", response_model=SessionOut)
-def accept_terms(ctx: tuple[dict, Actor] = Depends(get_actor)):
-    """Record that this party read and accepted how Mediator works."""
+def accept_terms(body: ConsentBody | None = None, ctx: tuple[dict, Actor] = Depends(get_actor)):
+    """Record that this party read and accepted how Mediator works, save the
+    language they picked on that screen, and write their welcome in it."""
     session, actor = ctx
     field = _consent_field(actor.party)
+    language = body.language if body else None
+    changes: dict = {}
     if not session.get(field):
-        get_supabase().table("sessions").update({field: now_iso()}).eq("id", session["id"]).execute()
-    return _session_out(load_session(session["id"]), actor)
+        changes[field] = now_iso()
+    if language:
+        changes[language_field(actor.party)] = language
+    if not changes:
+        return _session_out(session, actor)
+    updated = get_supabase().table("sessions").update(changes).eq("id", session["id"]).execute()
+    session = updated.data[0] if updated.data else {**session, **changes}
+    if field in changes:
+        _add_welcome(session, actor.party, session.get(language_field(actor.party)))
+    return _session_out(session, actor)
 
 
 def _issue_room_access(session_id: str) -> RoomAccessOut:
@@ -854,6 +865,7 @@ def claim_room(body: ClaimBody, ctx: tuple[dict, Actor] = Depends(get_entry_acto
                 "b_pin_set_at": now_iso(),
                 "name_b": name,
                 "consented_b_at": session.get("consented_b_at") or now_iso(),
+                **({"language_b": body.language} if body.language else {}),
             }
         )
         .eq("id", sid)
@@ -863,6 +875,8 @@ def claim_room(body: ClaimBody, ctx: tuple[dict, Actor] = Depends(get_entry_acto
     )
     if not claimed.data:
         raise HTTPException(status_code=423, detail=PIN_REQUIRED_DETAIL)
+    claimed_row = claimed.data[0]
+    _add_welcome(claimed_row, "user_b", claimed_row.get("language_b"))
     return _issue_room_access(sid)
 
 
@@ -1142,7 +1156,7 @@ def set_language(body: LanguageBody, ctx: tuple[dict, Actor] = Depends(get_entry
     session, actor = ctx
     sid = session["id"]
     supabase = get_supabase()
-    supabase.table("sessions").update({language_field(actor.party): body.language}).eq("id", sid).execute()
+    updated = supabase.table("sessions").update({language_field(actor.party): body.language}).eq("id", sid).execute()
     rows = (
         supabase.table("messages")
         .select("id, sender_role")
@@ -1154,15 +1168,12 @@ def set_language(body: LanguageBody, ctx: tuple[dict, Actor] = Depends(get_entry
         or []
     )
     if rows and not any(row["sender_role"] == actor.party for row in rows) and rows[0]["sender_role"] == "ai":
-        content = (
-            welcome_a(session.get("topic"), body.language)
-            if actor.party == "user_a"
-            else welcome_b(session.get("topic"), body.language, session.get("name_a"))
-        )
+        content = _welcome_for(session, actor.party, body.language)
         supabase.table("messages").update({"content": seal(content, message_context(sid))}).eq(
             "id", rows[0]["id"]
         ).execute()
-    return _session_out(load_session(sid), actor)
+    saved = updated.data[0] if updated.data else {**session, language_field(actor.party): body.language}
+    return _session_out(saved, actor)
 
 
 # --- Live updates ----------------------------------------------------------

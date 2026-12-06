@@ -45,50 +45,96 @@ type Props = {
   current: string;
   disabled?: boolean;
   onError: (message: string) => void;
+  onListeningChange?: (listening: boolean) => void;
 };
 
 /** Speak instead of typing. The words go into the message box to check before sending. */
-export function MicButton({ language, onText, current, disabled, onError }: Props) {
+export function MicButton({ language, onText, current, disabled, onError, onListeningChange }: Props) {
   const supported = useSupported();
   const [listening, setListening] = useState(false);
   const recognition = useRef<Recognition | null>(null);
+  // The last text the mic put in the box. If the box no longer holds it (sent
+  // and cleared, or edited), the mic restarts so old words can't come back.
+  const lastWritten = useRef<string | null>(null);
+  const wantOn = useRef(false);
 
-  useEffect(() => () => recognition.current?.abort(), []);
+  useEffect(() => () => {
+    wantOn.current = false;
+    recognition.current?.abort();
+  }, []);
+
+  useEffect(() => {
+    onListeningChange?.(listening);
+  }, [listening, onListeningChange]);
+
+  useEffect(() => {
+    if (!wantOn.current || lastWritten.current === null || current === lastWritten.current) return;
+    // Box changed outside the mic: drop this recognition and listen afresh.
+    const old = recognition.current;
+    if (old) {
+      old.onresult = null;
+      old.onend = null;
+      old.onerror = null;
+      old.abort();
+    }
+    begin(current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current]);
 
   if (!supported) return null;
 
-  function start() {
+  function begin(base: string) {
     const Klass = recognitionClass();
     if (!Klass) return;
     const rec = new Klass();
     rec.lang = SPEECH_LANG[language ?? "en"];
     rec.continuous = true;
     rec.interimResults = true;
-    const before = current.trim();
-    let finalText = "";
+    const before = base.trim();
+    lastWritten.current = base;
     rec.onresult = (event) => {
+      if (recognition.current !== rec) return;
+      // Rebuild from every result so nothing is counted twice.
+      let finalText = "";
       let interim = "";
-      for (let i = event.resultIndex; i < event.results.length; i++) {
+      for (let i = 0; i < event.results.length; i++) {
         const result = event.results[i];
-        if (result.isFinal) finalText += result[0].transcript;
+        if (result.isFinal) finalText += result[0].transcript + " ";
         else interim += result[0].transcript;
       }
-      onText([before, (finalText + interim).trim()].filter(Boolean).join(" "));
+      const text = [before, (finalText + interim).replace(/\s+/g, " ").trim()].filter(Boolean).join(" ");
+      lastWritten.current = text;
+      onText(text);
     };
     rec.onerror = (event) => {
-      if (event.error !== "aborted") onError(ERRORS[event.error] ?? "Speech didn't work this time. Please type instead.");
+      if (event.error === "aborted" || event.error === "no-speech") return;
+      wantOn.current = false;
+      onError(ERRORS[event.error] ?? "Speech didn't work this time. Please type instead.");
     };
-    rec.onend = () => setListening(false);
+    rec.onend = () => {
+      if (recognition.current !== rec) return;
+      // Browsers stop after a pause; keep listening until the person taps stop.
+      if (wantOn.current) begin(lastWritten.current ?? "");
+      else setListening(false);
+    };
     recognition.current = rec;
     try {
       rec.start();
       setListening(true);
     } catch {
+      wantOn.current = false;
+      setListening(false);
       onError("Speech didn't work this time. Please type instead.");
     }
   }
 
+  function start() {
+    wantOn.current = true;
+    begin(current);
+  }
+
   function stop() {
+    wantOn.current = false;
     recognition.current?.stop();
     setListening(false);
   }
@@ -97,15 +143,15 @@ export function MicButton({ language, onText, current, disabled, onError }: Prop
     <button
       type="button"
       onClick={listening ? stop : start}
-      disabled={disabled}
+      disabled={disabled && !listening}
       aria-pressed={listening}
-      aria-label={listening ? "Stop speaking" : "Speak instead of typing"}
-      title={listening ? "Stop" : "Speak instead of typing"}
-      className={`shrink-0 rounded-full p-3 disabled:opacity-40 ${
-        listening ? "animate-pulse bg-terracotta text-card" : "border border-ink/10 bg-card text-ink"
+      aria-label={listening ? "Stop listening" : "Speak instead of typing"}
+      title={listening ? "Stop listening" : "Speak instead of typing"}
+      className={`relative shrink-0 self-end rounded-full p-3 disabled:opacity-40 ${
+        listening ? "bg-terracotta text-card ring-4 ring-terracotta/25 animate-pulse" : "border border-ink/10 bg-card text-ink"
       }`}
     >
-      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+      <svg className="relative" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
         <rect x="9" y="3" width="6" height="11" rx="3" />
         <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" />
       </svg>

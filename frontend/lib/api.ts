@@ -126,10 +126,10 @@ export function fetchMyRooms(accessToken: string) {
 }
 
 /** The invited person accepts how Mediator works, gives their name and chooses their PIN. */
-export function claimRoom(id: string, pin: string, name: string, auth: AuthOpts) {
+export function claimRoom(id: string, pin: string, name: string, language: Language | null, auth: AuthOpts) {
   return request<RoomAccess>(`/api/sessions/${id}/claim`, {
     method: "POST",
-    body: JSON.stringify({ pin, name }),
+    body: JSON.stringify({ pin, name, language }),
     ...auth,
   });
 }
@@ -143,8 +143,13 @@ export function unlockRoom(id: string, pin: string, auth: AuthOpts) {
   });
 }
 
-export function acceptConsent(id: string, auth: AuthOpts) {
-  return request<Session>(`/api/sessions/${id}/consent`, { method: "POST", ...auth });
+/** "I understand, let's start", with the language picked on that screen (if any). */
+export function acceptConsent(id: string, language: Language | null, auth: AuthOpts) {
+  return request<Session>(`/api/sessions/${id}/consent`, {
+    method: "POST",
+    body: JSON.stringify({ language }),
+    ...auth,
+  });
 }
 
 /** Stop the room for both people. */

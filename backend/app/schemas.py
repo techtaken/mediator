@@ -73,6 +73,13 @@ class PinBody(BaseModel):
 
 class ClaimBody(PinBody):
     name: str = Field(max_length=200)
+    # Picked on "How Mediator works"; saved together with the PIN.
+    language: Language | None = None
+
+
+class ConsentBody(BaseModel):
+    # Picked on "How Mediator works"; saved together with accepting.
+    language: Language | None = None
 
 
 class NameBody(BaseModel):
