@@ -60,6 +60,10 @@ export default function PrivacyPage() {
           Google may use that text to improve its products, and people at Google may review it. Please don&apos;t
           include details you wouldn&apos;t want anyone else to read, such as account numbers or addresses.
         </p>
+        <p>
+          If you use the microphone button, your browser turns your voice into text (in Chrome this is done by
+          Google&apos;s speech service). We only receive the text you choose to send, never the recording.
+        </p>
         <p>We don&apos;t sell your data or use it for advertising.</p>
       </Section>
 

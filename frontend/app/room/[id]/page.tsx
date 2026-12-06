@@ -7,6 +7,7 @@ import { Chat } from "@/components/room/Chat";
 import { ConsentCard } from "@/components/room/ConsentCard";
 import { HaltPanel } from "@/components/room/HaltPanel";
 import { JointView } from "@/components/room/JointView";
+import { MicButton, useSpeechSupported } from "@/components/room/MicButton";
 import { ChoosePin, EnterPin } from "@/components/room/PinScreens";
 import { AppShell } from "@/components/AppShell";
 import { RoomMenu, type RoomAction } from "@/components/room/RoomMenu";
@@ -112,6 +113,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
   const [joint, setJoint] = useState<JointState | null>(null);
   const [followUp, setFollowUp] = useState<FollowUp | null>(null);
   const [draft, setDraft] = useState("");
+  const canSpeak = useSpeechSupported();
   const [pending, setPending] = useState<string | null>(null);
   // How many identical messages from this person existed when `pending` was sent.
   const [sentCopies, setSentCopies] = useState(0);
@@ -634,7 +636,20 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
               I&apos;m ready to share
             </button>
           </div>
+          {!hasSpoken && canSpeak ? (
+            <p className="mb-2.5 rounded-2xl bg-teal/10 px-3 py-2 text-[13px] leading-relaxed text-teal">
+              Tip: tap the mic and just talk. Saying it out loud is often easier than typing, and you can check the
+              words before you send.
+            </p>
+          ) : null}
           <div className="flex gap-2">
+            <MicButton
+              language={session?.my_language}
+              current={draft}
+              onText={setDraft}
+              disabled={Boolean(pending)}
+              onError={setError}
+            />
             <input
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
