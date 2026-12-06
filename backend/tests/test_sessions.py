@@ -82,7 +82,8 @@ def test_create_session_saves_initial_state(db, as_party):
     row = db.rows("sessions")[0]
     assert row["state_version"] == 1
     assert row["mediation_state"]["dispute_id"] == row["id"]
-    assert db.rows("messages", audience_role="user_a")
+    # The welcome waits until they start, so it can be in the language they pick.
+    assert db.rows("messages", audience_role="user_a") == []
 
 
 def test_get_session_hides_invite_from_b(db, as_party):
@@ -90,15 +91,15 @@ def test_get_session_hides_invite_from_b(db, as_party):
     as_party("user_b")
     data = client.get("/api/sessions/sess_abc").json()
     assert data["party"] == "user_b" and data["invite_link"] is None
-    assert db.rows("messages", audience_role="user_b")  # welcome message
 
 
 def _open_room_and_join(as_party, db, topic="You went on the Goa trip without me"):
     db.table("profiles").insert({"user_id": "user_123", "name": "Rahul"}).execute()
     client.post("/api/sessions", json={"topic": topic, "invited_name": "Priya", "relationship_context": "Siblings"})
     sid = db.rows("sessions")[0]["id"]
+    client.post(f"/api/sessions/{sid}/consent")
     as_party("user_b")
-    client.get(f"/api/sessions/{sid}")
+    client.post(f"/api/sessions/{sid}/consent")
     return sid
 
 
@@ -504,3 +505,36 @@ def test_my_rooms_says_whether_the_other_person_joined(db, as_party):
     rooms = {room["id"]: room for room in client.get("/api/sessions").json()}
     assert rooms["waiting"]["other_joined"] is False
     assert rooms["joined"]["other_joined"] is True
+
+
+def test_starting_saves_the_language_and_writes_the_welcome_in_it(db, as_party):
+    _session(db, consented_a_at=None)
+    data = client.post("/api/sessions/sess_abc/consent", json={"language": "hi"}).json()
+    assert data["i_consented"] is True and data["my_language"] == "hi"
+    assert db.rows("sessions")[0]["language_a"] == "hi"
+    (welcome,) = db.plain_rows("messages", audience_role="user_a")
+    assert "यह आपका निजी कमरा है" in welcome["content"]
+
+
+def test_starting_without_picking_writes_the_welcome_in_english(db, as_party):
+    _session(db, consented_a_at=None)
+    data = client.post("/api/sessions/sess_abc/consent").json()
+    assert data["my_language"] is None
+    (welcome,) = db.plain_rows("messages", audience_role="user_a")
+    assert "This is your private room" in welcome["content"]
+
+
+def test_starting_twice_writes_one_welcome(db, as_party):
+    _session(db, consented_a_at=None)
+    client.post("/api/sessions/sess_abc/consent")
+    client.post("/api/sessions/sess_abc/consent")
+    assert len(db.rows("messages", audience_role="user_a")) == 1
+
+
+def test_a_room_opened_before_this_change_keeps_its_one_welcome(db, as_party):
+    _session(db, consented_a_at=None)
+    db.table("messages").insert(
+        {"session_id": "sess_abc", "sender_role": "ai", "audience_role": "user_a", "content": "old welcome"}
+    ).execute()
+    client.post("/api/sessions/sess_abc/consent", json={"language": "hi"})
+    assert len(db.rows("messages", audience_role="user_a")) == 1

@@ -207,7 +207,7 @@ def test_deleting_my_data_removes_my_name_from_the_room(db):
 
 def test_b_welcome_names_the_person_who_invited_them(db):
     _open_room(db)
-    client.get(ROOM, headers=LINK)
+    _claim()
     (welcome,) = db.plain_rows("messages", audience_role="user_b")
     assert "Rahul can't read it" in welcome["content"]
     assert 'Rahul opened this room about: "The Goa trip"' in welcome["content"]
@@ -228,10 +228,25 @@ def test_the_welcome_still_reads_well_without_a_name():
 
 def test_changing_language_keeps_the_name_in_the_welcome(db):
     _open_room(db)
-    client.get(ROOM, headers=LINK)
-    client.post(f"{ROOM}/language", json={"language": "hinglish"}, headers=LINK)
+    access = _claim()
+    client.post(f"{ROOM}/language", json={"language": "hinglish"}, headers=access)
     (welcome,) = db.plain_rows("messages", audience_role="user_b")
     assert "Rahul ne yeh room" in welcome["content"]
+
+
+def test_the_language_picked_before_starting_is_saved_with_the_pin(db):
+    row = _open_room(db)
+    response = client.post(f"{ROOM}/claim", json={"pin": PIN, "name": "Priya", "language": "hi"}, headers=LINK)
+    assert response.status_code == 200
+    assert row["language_b"] == "hi"
+    (welcome,) = db.plain_rows("messages", audience_role="user_b")
+    assert "Rahul ने यह कमरा" in welcome["content"]
+
+
+def test_opening_the_link_writes_nothing_before_they_start(db):
+    _open_room(db)
+    client.get(ROOM, headers=LINK)
+    assert db.rows("messages", audience_role="user_b") == []
 
 
 # --- The mediator -------------------------------------------------------------------

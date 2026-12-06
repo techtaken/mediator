@@ -184,11 +184,12 @@ def test_someone_with_only_the_link_gets_nothing(db, method, path, body):
     _open_room(db)
     _claim()
     _b_writes_privately(db)
+    before = len(db.rows("messages", audience_role="user_b"))
     kwargs = {"json": body} if body else {}
     response = getattr(client, method)(f"{ROOM}{path}", headers=LINK, **kwargs)
     assert response.status_code == 423
     assert "secret" not in response.text and "Goa" not in response.text
-    assert len(db.rows("messages", audience_role="user_b")) == 1
+    assert len(db.rows("messages", audience_role="user_b")) == before
 
 
 def test_the_person_who_chose_the_pin_can_read_their_chat(db):
@@ -374,10 +375,11 @@ def test_reset_is_refused_once_they_have_shared(db):
     row = _open_room(db, user_b_ready=True)
     _claim()
     _b_writes_privately(db)
+    before = len(db.rows("messages", audience_role="user_b"))
     with _as_a():
         response = client.post(f"{ROOM}/invite/rotate", headers=A)
     assert response.status_code == 409 and "delete this room" in response.json()["detail"]
-    assert verify_pin(PIN, row["b_pin_hash"]) and len(db.rows("messages", audience_role="user_b")) == 1
+    assert verify_pin(PIN, row["b_pin_hash"]) and len(db.rows("messages", audience_role="user_b")) == before
 
 
 def test_only_person_a_can_reset(db):
@@ -390,6 +392,7 @@ def test_a_reply_still_being_written_is_not_saved_after_a_reset(db):
     """Otherwise the next person through the new link could read it."""
     row = _open_room(db)
     access = _claim()
+    welcome_only = db.rows("messages", audience_role="user_b", sender_role="ai")
 
     def fake_turn(**_kwargs):
         row["invite_token_b"] = "new_token"
@@ -400,5 +403,5 @@ def test_a_reply_still_being_written_is_not_saved_after_a_reset(db):
     ):
         response = client.post(f"{ROOM}/messages", json={"content": "hello"}, headers=access)
     assert response.status_code == 409
-    assert db.rows("messages", audience_role="user_b", sender_role="ai") == []
+    assert db.rows("messages", audience_role="user_b", sender_role="ai") == welcome_only
     assert db.rows("private_memories", party_role="user_b") == []
